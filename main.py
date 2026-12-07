@@ -1,132 +1,107 @@
-import json,os,sys,urllib.request
-# 32 dark squares, a1..h8 rank by rank. Pieces: 1/2 black man/king,
-# -1/-2 white man/king. Search is negamax alpha-beta with capture
-# quiescence, iterative deepening to a fixed node budget (no clock).
-SQ=[];STEP=[];JUMP=[];VAL=[]
-ADV=(0,3,6,11,18,28,44,0)
-for i in range(32):
- y,x=i//4,(i%4)*2+(i//4)%2
- SQ.append("abcdefgh"[x]+str(y+1))
- def idx(x,y):
-  return y*4+(x-y%2)//2 if 0<=x<8 and 0<=y<8 else -1
- STEP.append([idx(x+dx,y+dy) for dx,dy in ((-1,1),(1,1),(-1,-1),(1,-1))])
- JUMP.append([(idx(x+dx,y+dy),idx(x+2*dx,y+2*dy))
-              for dx,dy in ((-1,1),(1,1),(-1,-1),(1,-1))])
- cen=(3-abs(2*x-7)//2)*2+(3-abs(2*y-7)//2)
- VAL.append((-(300+cen),-(100+ADV[7-y]+cen),0,100+ADV[y]+cen,300+cen))
-DIRS={1:(0,1),-1:(2,3),2:(0,1,2,3),-2:(0,1,2,3)}
-LIMIT=28000
-nodes=0
-TT={};HIST={}
-
-def dfs(b,s,p,pos,path,taken,caps):
- found=False
- for d in DIRS[p]:
-  mid,land=JUMP[pos][d]
-  if land>=0 and not b[land] and b[mid]*s<0:
-   found=True
-   cap=b[mid];b[pos]=0;b[mid]=0
-   crown=abs(p)==1 and land//4==(7 if s>0 else 0)
-   b[land]=2*s if crown else p
-   if crown or not dfs(b,s,p,land,path+(land,),taken+((mid,cap),),caps):
-    caps.append((path+(land,),taken+((mid,cap),),crown))
-   b[pos]=p;b[mid]=cap;b[land]=0
- return found
-
-def gen(b,s):
- caps=[]
- for i,p in enumerate(b):
-  if p*s>0:dfs(b,s,p,i,(i,),(),caps)
- if caps:
-  caps.sort(key=lambda m:-len(m[1]));return caps
- quiet=[]
- for i,p in enumerate(b):
-  if p*s>0:
-   for d in DIRS[p]:
-    j=STEP[i][d]
-    if j>=0 and not b[j]:quiet.append(((i,j),(),False))
- return quiet
-
-def make(b,m,s):
- path,taken,crown=m
- p=b[path[0]];b[path[0]]=0
- for sq,_ in taken:b[sq]=0
- b[path[-1]]=2*s if crown else p
- return p
-
-def unmake(b,m,p):
- path,taken,crown=m
- b[path[-1]]=0;b[path[0]]=p
- for sq,cap in taken:b[sq]=cap
-
-def ev(b,s):
- t=0
- for i,p in enumerate(b):t+=VAL[i][p+2]
- return s*(t+t//24)
-
-def order(ms,ttm):
- if ttm in ms:ms.remove(ttm);ms.insert(0,ttm)
- elif len(ms)>1:ms.sort(key=lambda m:-HIST.get((m[0][0],m[0][-1]),0))
+import json,os
+from urllib.request import Request,urlopen
+E=os.environ["MAKEFUN_ENV_URL"]
+C=[(i//4,(i%4)*2+(i//4)%2) for i in range(32)];I={c:i for i,c in enumerate(C)};N=[];J=[]
+for r,f in C:
+ n=[];j=[]
+ for dr,df in((-1,-1),(-1,1),(1,-1),(1,1)):
+  a=I.get((r+dr,f+df),-1);b=I.get((r+2*dr,f+2*df),-1);n.append(a);j.append((a,b) if a>=0 and b>=0 else None)
+ N.append(n);J.append(j)
+A=[0,5,9,15,24,36,55,0];P=[A[r]+6-abs(2*f-7)for r,f in C]
+R=[sum(1<<i for i,(r,f) in enumerate(C) if r==k) for k in range(8)]
+T={};n=B=0
+class Stop(Exception):pass
+def bits(x):
+ while x:b=x&-x;yield b.bit_length()-1;x-=b
+def caps(s,d):
+ out=[];own=s[d*2]|s[d*2+1]
+ def dfs(s,i,p,k):
+  found=False;occ=sum(s)
+  for z in(J[i]if k else[J[i][x]for x in((2,3)if d==0 else(0,1))]):
+   if z:
+    m,l=z
+    if occ>>m&1 and not occ>>l&1 and(s[(1-d)*2]|s[(1-d)*2+1])>>m&1:
+     found=True;t=[x&~(1<<i)&~(1<<m)for x in s];cr=not k and C[l][0]==(7 if d==0 else 0);t[d*2+(k or cr)]|=1<<l
+     if cr:out.append(p+(l,))
+     else:dfs(tuple(t),l,p+(l,),k)
+  if not found and len(p)>1:out.append(p)
+ for i in bits(own):dfs(s,i,(i,),bool(s[d*2+1]>>i&1))
+ return out
+def moves(s,d):
+ c=caps(s,d)
+ if c:return c
+ out=[];occ=sum(s)
+ for i in bits(s[d*2]|s[d*2+1]):
+  for x in(range(4)if s[d*2+1]>>i&1 else((2,3)if d==0 else(0,1))):
+   j=N[i][x]
+   if j>=0 and not occ>>j&1:out.append((i,j))
+ return out
+def apply(s,d,p):
+ k=bool(s[d*2+1]>>p[0]&1);t=list(s);t[d*2+k]&=~(1<<p[0])
+ for a,b in zip(p,p[1:]):
+  if abs(C[a][0]-C[b][0])==2:
+   m=I[((C[a][0]+C[b][0])//2,(C[a][1]+C[b][1])//2)];t[(1-d)*2]&=~(1<<m);t[(1-d)*2+1]&=~(1<<m)
+ cr=not k and C[p[-1]][0]==(7 if d==0 else 0);t[d*2+(k or cr)]|=1<<p[-1];return tuple(t)
+def ev(s,d):
+ v=100*(s[0].bit_count()-s[2].bit_count())+315*(s[1].bit_count()-s[3].bit_count())
+ for r in range(8):v+=A[r]*((s[0]&R[r]).bit_count()-(s[2]&R[7-r]).bit_count())
+ x=(s[0]|s[1]).bit_count()-(s[2]|s[3]).bit_count();v+=x*abs(x);return v if d==0 else-v
+def order(s,d,ms,best=None):
+ ms=sorted(ms,key=lambda p:(len(p),P[p[-1]if d==0 else 31-p[-1]]),reverse=True)
+ if best in ms:ms.remove(best);ms.insert(0,best)
  return ms
-
-def search(b,s,depth,alpha,beta,nc,ply):
- global nodes;nodes+=1
- if nodes>LIMIT:raise TimeoutError
- if nc>=40:return 0
- ms=gen(b,s)
- if not ms:return ply-100000
- if depth<=0 and not ms[0][1]:return ev(b,s)
- key=(bytes(x+2 for x in b),s,nc if nc>24 else 0)
- ent=TT.get(key);ttm=None
- if ent and ent[0]>=depth:
-  _,val,flag,ttm=ent
-  if flag==0:return val
-  if flag<0:beta=min(beta,val)
-  else:alpha=max(alpha,val)
-  if alpha>=beta:return val
- elif ent:ttm=ent[3]
- best=-10**9;bm=None;a0=alpha
- for m in order(ms,ttm):
-  p=make(b,m,s)
-  v=-search(b,-s,depth-1,-beta,-alpha,0 if m[1] else nc+1,ply+1)
-  unmake(b,m,p)
-  if v>best:best,bm=v,m
-  if v>alpha:alpha=v
-  if alpha>=beta:
-   k=(m[0][0],m[0][-1]);HIST[k]=HIST.get(k,0)+depth*depth
-   break
- flag=0 if a0<best<beta else -1 if best<=a0 else 1
- TT[key]=(depth,best,flag,bm)
+def search(s,d,dep,al,be,ply):
+ global n;n+=1
+ if n>B:raise Stop
+ ms=moves(s,d)
+ if not ms:return-100000+ply
+ if dep<=0:
+  stand=ev(s,d)
+  if abs(C[ms[0][0]][0]-C[ms[0][1]][0])<2 or ply>40:return stand
+  best=stand;al=max(al,stand)
+  for p in order(s,d,ms):
+   v=-search(apply(s,d,p),1-d,0,-be,-al,ply+1);best=max(best,v);al=max(al,v)
+   if al>=be:break
+  return best
+ key=s[0]|s[1]<<32|s[2]<<64|s[3]<<96|d<<128|dep<<129;hit=T.get(key);tm=None
+ if hit:
+  val,flag,tm=hit
+  if flag==0 or(flag==1 and val>=be)or(flag==2 and val<=al):return val
+ a0=al;best=-10**9;bp=None
+ for q,p in enumerate(order(s,d,ms,tm)):
+  ch=apply(s,d,p)
+  if q==0:v=-search(ch,1-d,dep-1,-be,-al,ply+1)
+  else:
+   v=-search(ch,1-d,dep-1,-al-1,-al,ply+1)
+   if al<v<be:v=-search(ch,1-d,dep-1,-be,-al,ply+1)
+  if v>best:best=v;bp=p
+  al=max(al,v)
+  if al>=be:break
+ T[key]=(best,0 if a0<best<be else 1 if best>=be else 2,bp)
  return best
-
+def parse(pos):
+ s=[0,0,0,0]
+ for i,ch in enumerate(pos[:32]):
+  if ch in"bBwW":s["bBwW".index(ch)]|=1<<i
+ return tuple(s)
+def sq(p):return"".join("abcdefgh"[C[i][1]]+str(C[i][0]+1)for i in p)
+def unsq(m):return tuple(I[(int(m[i+1])-1,"abcdefgh".index(m[i]))]for i in range(0,len(m),2))
 def choose(pos,legal):
- f=pos.split();b=[{'.':0,'b':1,'B':2,'w':-1,'W':-2}[c] for c in f[0]]
- s=1 if f[1]=='b' else -1;nc=int(f[2])
- global nodes;nodes=0;TT.clear();HIST.clear()
- best=None
- for depth in range(2,20):
+ global n,B;s=parse(pos);ps=[unsq(m)for m in legal];d=0 if(s[0]|s[1])>>ps[0][0]&1 else 1
+ if len(ps)==1:return legal[0]
+ pc=sum(x.bit_count()for x in s);B=13000 if pc>=20 else 20000 if pc>=12 else 32000;best=ps[0];T.clear();n=0
+ for dep in range(5,20):
+  al=-10**9;cur=best
   try:
-   ms=order(gen(b,s),best);alpha=-10**9;cur=None
-   for m in ms:
-    p=make(b,m,s)
-    v=-search(b,-s,depth-1,-10**9,-alpha,0 if m[1] else nc+1,1)
-    unmake(b,m,p)
-    if v>alpha:alpha,cur=v,m
-   best=cur
-  except TimeoutError:break
- move=''.join(SQ[i] for i in best[0]) if best else legal[0]
- return move if move in legal else legal[0]
-
-def post(path,body):
- req=urllib.request.Request(os.environ['MAKEFUN_ENV_URL']+path,
-  data=json.dumps(body).encode(),headers={'content-type':'application/json'})
- with urllib.request.urlopen(req) as r:return json.load(r)
-
-if __name__=='__main__':
- g=post('/game',{})
- while g['status']!='done':
-  while g['status']=='your_move':
-   mv=g['legal_moves'][0] if len(g['legal_moves'])==1 else choose(g['position'],g['legal_moves'])
-   g=post('/move',{'game':g['game'],'move':mv})
-  print(g['game'],g.get('outcome'),g.get('reason'),file=sys.stderr)
-  g=post('/game',{})
+   for p in order(s,d,ps,best):
+    v=-search(apply(s,d,p),1-d,dep-1,-10**9,-al,1)
+    if v>al:al=v;cur=p
+  except Stop:break
+  best=cur
+  if n>B//2:break
+ return sq(best)
+def post(p,b):return json.load(urlopen(Request(E+p,data=json.dumps(b).encode(),headers={"content-type":"application/json"})))
+while True:
+ g=post("/game",{})
+ if g["status"]=="done":break
+ while g["status"]=="your_move":g=post("/move",{"game":g["game"],"move":choose(g["position"],g["legal_moves"])})
